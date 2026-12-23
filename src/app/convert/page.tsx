@@ -5,13 +5,13 @@ import { useRouter } from 'next/navigation';
 import { ArrowLeft, Trash2, Download, Play, Check, AlertCircle, RefreshCw, FileText, Settings, X, Crop as CropIcon } from 'lucide-react';
 import Header from '@/components/Header';
 import { useFiles, QueueItem } from '@/context/FileContext';
-import { convertImage } from '@/utils/converter';
+import { convertImage, defaults, filterFor, outputSize, type Edits } from '@/utils/converter';
 import ReactCrop, { type Crop as ReactImageCrop, type PixelCrop } from 'react-image-crop';
 import { getCroppedImg } from '@/utils/crop';
 import 'react-image-crop/dist/ReactCrop.css';
 
 
-export function formatBytes(bytes: number, decimals = 1) {
+function formatBytes(bytes: number, decimals = 1) {
   if (bytes === 0) return '0 B';
   const k = 1024;
   const dm = decimals < 0 ? 0 : decimals;
@@ -24,8 +24,12 @@ export default function ConvertPage() {
   const router = useRouter();
   const { item, setItem } = useFiles();
 
-  const [estimatedSize, setEstimatedSize] = useState<number | null>(null);
-  const [isEstimating, setIsEstimating] = useState<boolean>(false);
+  const [estimate, setEstimate] = useState<{source: QueueItem; bytes: number} | null>(null);
+  const estimatedSize = item?.convertedSize ?? (estimate?.source === item ? estimate?.bytes : null) ?? null;
+  const [dimensions, setDimensions] = useState({width:0, height:0});
+  const [emptyScale, setEmptyScale] = useState(false);
+  const [past, setPast] = useState<Edits[]>([]);
+  const [future, setFuture] = useState<Edits[]>([]);
   const [isPreviewOpen, setIsPreviewOpen] = useState<boolean>(false);
   const [customFileName, setCustomFileName] = useState<string>('');
   const fileNameInitialized = React.useRef(false);
@@ -127,46 +131,20 @@ export default function ConvertPage() {
     }
   }, [item, router]);
 
-  // Sync actual converted size to estimated size once done
   useEffect(() => {
-    if (item?.status === 'success' && item.convertedSize) {
-      setEstimatedSize(item.convertedSize);
-    }
-  }, [item?.status, item?.convertedSize]);
-
-  // Background estimated size calculation on quality/format changes
-  useEffect(() => {
-    if (!item || item.status === 'converting' || item.status === 'success') return;
-    if (item.targetFormat === 'pdf') {
-      setEstimatedSize(null);
-      setIsEstimating(false);
-      return;
-    }
-
-    const estimate = async () => {
-      setIsEstimating(true);
+    if (!item || item.status !== 'idle' || item.targetSizeKb) return;
+    let active = true;
+    const timer = setTimeout(async () => {
       try {
-        const result = await convertImage(item.file, {
-          targetFormat: item.targetFormat as any,
-          quality: item.quality,
-          targetSizeKb: item.targetSizeKb,
-        });
-        setEstimatedSize(result.blob.size);
-        URL.revokeObjectURL(result.url); // prevent memory leak of object urls
-      } catch (err) {
-        setEstimatedSize(null);
-      } finally {
-        setIsEstimating(false);
+        const result = await convertImage(item.file, item);
+        URL.revokeObjectURL(result.url);
+        if (active) setEstimate({source: item, bytes: result.blob.size});
+      } catch {
+        // Only show encoding errors after an explicit conversion.
       }
-    };
-
-    // Debounce the calculation by 150ms
-    const timer = setTimeout(() => {
-      estimate();
-    }, 150);
-
-    return () => clearTimeout(timer);
-  }, [item?.targetFormat, item?.quality, item?.targetSizeKb, item?.file, item?.status]);
+    }, 400);
+    return () => { active = false; clearTimeout(timer); };
+  }, [item]);
 
   const handleClear = useCallback(() => {
     if (item) {
@@ -181,12 +159,12 @@ export default function ConvertPage() {
     router.push('/');
   }, [item, setItem, router]);
 
-  const updateOptions = useCallback((options: Partial<Pick<QueueItem, 'targetFormat' | 'quality' | 'targetSizeKb'>>) => {
+  const updateOptions = useCallback((options: Partial<Pick<QueueItem, 'targetFormat' | 'quality' | 'targetSizeKb' | 'edits'>>) => {
     setItem((prev) => {
       if (!prev) return null;
       
       const wasSuccess = prev.status === 'success';
-      const status = wasSuccess ? 'success' : (prev.status === 'error' ? 'idle' : prev.status);
+      const status = 'idle' as const;
       
       if (wasSuccess && prev.convertedUrl) {
         URL.revokeObjectURL(prev.convertedUrl);
@@ -207,43 +185,39 @@ export default function ConvertPage() {
   const handleConvert = useCallback(async () => {
     if (!item || item.status === 'converting') return;
 
-    setItem((prev) => (prev ? { ...prev, status: 'converting' } : null));
-
+    const job = { ...item, status: 'converting' as const };
+    setItem(job);
     try {
-      const result = await convertImage(item.file, {
-        targetFormat: item.targetFormat as any,
-        quality: item.quality,
-        targetSizeKb: item.targetSizeKb,
-      });
-
-      setItem((prev) =>
-        prev
-          ? {
-              ...prev,
-              status: 'success',
-              convertedUrl: result.url,
-              convertedFileName: result.fileName,
-              convertedSize: result.blob.size,
-              convertedBlob: result.blob,
-            }
-          : null
-      );
-    } catch (error: any) {
-      setItem((prev) =>
-        prev
-          ? {
-              ...prev,
-              status: 'error',
-              errorMessage: error.message || 'Conversion failed',
-            }
-          : null
-      );
+      const result = await convertImage(item.file, item);
+      if (item.convertedUrl) URL.revokeObjectURL(item.convertedUrl);
+      setItem(prev => prev === job ? {
+        ...prev,
+        status: 'success',
+        convertedUrl: result.url,
+        convertedFileName: result.fileName,
+        convertedSize: result.blob.size,
+        convertedBlob: result.blob,
+      } : prev);
+    } catch (error) {
+      setItem(prev => prev === job ? {
+        ...prev,
+        status: 'error',
+        errorMessage: error instanceof Error ? error.message : 'Conversion failed',
+      } : prev);
     }
   }, [item, setItem]);
 
   if (!item) return null;
 
-  const isLossy = item.targetFormat === 'jpeg' || item.targetFormat === 'webp' || item.targetFormat === 'png' || item.targetFormat === 'gif';
+  const isLossy = ['jpeg', 'webp', 'png', 'gif', 'pdf'].includes(item.targetFormat);
+  const edits = item.edits ?? defaults;
+  const size = outputSize(dimensions.width, dimensions.height, edits);
+  const edit = (changes: Partial<Edits>) => {
+    setPast([...past.slice(-49), edits]);
+    setFuture([]);
+    updateOptions({edits: {...edits, ...changes}});
+  };
+  const editButton = 'border-2 border-black px-2 py-2 font-bold bg-white hover:bg-retro-yellow aria-pressed:bg-retro-green cursor-pointer disabled:opacity-40 disabled:cursor-default';
 
   return (
     <div className="flex-1 flex flex-col min-h-screen bg-[#F4F4F0] bg-[linear-gradient(to_right,#0000000a_1px,transparent_1px),linear-gradient(to_bottom,#0000000a_1px,transparent_1px)] bg-[size:20px_20px]">
@@ -275,7 +249,12 @@ export default function ConvertPage() {
                   <img
                     src={item.previewUrl}
                     alt={item.name}
-                    className="w-full h-full object-cover"
+                    onLoad={({currentTarget: img}) => setDimensions({width:img.naturalWidth, height:img.naturalHeight})}
+                    className="w-full h-full object-contain"
+                    style={{
+                      transform:`scale(${edits.flipX ? -1 : 1}, ${edits.flipY ? -1 : 1}) rotate(${edits.rotation}deg)`,
+                      filter:filterFor(edits),
+                    }}
                   />
                 ) : (
                   <FileText className="w-16 h-16 text-black/30 stroke-[1.5px]" />
@@ -294,6 +273,48 @@ export default function ConvertPage() {
               )}
 
 
+              <fieldset disabled={item.status === 'converting'} className="w-full min-w-0 flex flex-col gap-4 text-xs font-bold text-black">
+                <div className="flex items-center justify-between gap-2 border-b-2 border-black pb-2">
+                  <h3 className="font-black uppercase tracking-wide">Edit image</h3>
+                  {dimensions.width > 0 && <span className="font-mono">{size.width} × {size.height} px</span>}
+                </div>
+                <label className="flex items-center justify-between gap-2">Scale (%)
+                  <input type="number" min={1} max={100} value={emptyScale ? '' : edits.scale}
+                    onChange={e => {
+                      setEmptyScale(!e.target.value);
+                      if (e.target.value) edit({scale:Math.max(1, Math.min(100, Math.round(e.target.valueAsNumber)))});
+                    }}
+                    onBlur={() => setEmptyScale(false)}
+                    className="w-20 border-2 border-black px-2 py-1.5 font-mono text-right" />
+                </label>
+                <div className="grid grid-cols-2 gap-2">
+                  <button className={editButton} onClick={() => edit({rotation:(edits.rotation+270)%360})}>Rotate left</button>
+                  <button className={editButton} onClick={() => edit({rotation:(edits.rotation+90)%360})}>Rotate right</button>
+                  <button className={editButton} aria-pressed={edits.flipX} onClick={() => edit({flipX:!edits.flipX})}>Flip horizontal</button>
+                  <button className={editButton} aria-pressed={edits.flipY} onClick={() => edit({flipY:!edits.flipY})}>Flip vertical</button>
+                </div>
+                {(['brightness','contrast'] as const).map(key => (
+                  <label key={key} className="grid grid-cols-[1fr_auto] items-center gap-2 capitalize">
+                    {key}<span className="font-mono">{edits[key]}%</span>
+                    <input type="range" aria-label={key === 'brightness' ? 'Brightness' : 'Contrast'} min={0} max={200} value={edits[key]}
+                      className="col-span-2 w-full accent-black" onChange={e => edit({[key]:Number(e.target.value)})}/>
+                  </label>
+                ))}
+                <div className="flex flex-wrap gap-2">
+                  <button className={editButton} disabled={!past.length} onClick={() => {
+                    setFuture([edits,...future]);
+                    setPast(past.slice(0,-1));
+                    updateOptions({edits:past[past.length-1]});
+                  }}>Undo</button>
+                  <button className={editButton} disabled={!future.length} onClick={() => {
+                    setPast([...past,edits]);
+                    setFuture(future.slice(1));
+                    updateOptions({edits:future[0]});
+                  }}>Redo</button>
+                  <button className="underline cursor-pointer ml-auto" onClick={() => edit(defaults)}>Reset edits</button>
+                </div>
+              </fieldset>
+
               {/* Data Table */}
               <div className="border-t-4 border-black pt-4 flex flex-col gap-2 w-full text-xs font-bold">
                 <div className="flex justify-between border-b border-black/10 pb-1.5 min-w-0">
@@ -308,8 +329,7 @@ export default function ConvertPage() {
                   <div className="flex justify-between border-b border-black/10 pb-1.5 animate-in fade-in">
                     <span className="text-black/50 uppercase tracking-wider">Est. Output Size</span>
                     <span className="font-mono text-black font-black text-xs flex items-center gap-1.5 justify-end">
-                      {isEstimating && <RefreshCw className="w-2.5 h-2.5 stroke-[3px] animate-spin text-black/40" />}
-                      ~{formatBytes(estimatedSize)}
+                      {item.status !== 'success' && '~'}{formatBytes(estimatedSize)}
                       {estimatedSize !== item.size && (
                         <span className={estimatedSize < item.size ? 'text-green-600 font-bold' : 'text-red-500 font-bold'}>
                           ({estimatedSize < item.size ? '-' : '+'}{Math.round(Math.abs((estimatedSize - item.size) / item.size) * 100)}%)
@@ -356,7 +376,7 @@ export default function ConvertPage() {
                   <label className="text-xs font-black uppercase tracking-wider text-black">Target Format</label>
                   <select
                     value={item.targetFormat}
-                    onChange={(e) => updateOptions({ targetFormat: e.target.value as any })}
+                    onChange={(e) => updateOptions({ targetFormat: e.target.value as QueueItem['targetFormat'] })}
                     disabled={item.status === 'converting'}
                     className="bg-white text-black font-black border-4 border-black px-3 py-2 shadow-[3px_3px_0px_0px_#000] focus:translate-x-[1px] focus:translate-y-[1px] focus:shadow-[2px_2px_0px_0px_#000] transition-all outline-none cursor-pointer text-sm w-full"
                   >
@@ -402,6 +422,7 @@ export default function ConvertPage() {
                       </div>
                       <input
                         type="range"
+                        aria-label="Compression quality"
                         min="1"
                         max="100"
                         value={item.quality}
@@ -413,11 +434,13 @@ export default function ConvertPage() {
 
                     {/* Target Size constraints */}
                     <div className="flex flex-col gap-2">
-                      <label className="text-xs font-black uppercase tracking-wider text-black">Target File Size (KB)</label>
+                      <label htmlFor="size-limit" className="text-xs font-black uppercase tracking-wider text-black">Maximum file size (KB)</label>
+                      <p className="text-xs text-black/70">Set a limit to adjust quality automatically. If the file won’t fit, reduce the scale and try again.</p>
                       <div className="relative flex items-center w-full max-w-[200px]">
                         <input
                           type="number"
                           min="1"
+                          id="size-limit"
                           placeholder="e.g. 150 (Optional)"
                           value={item.targetSizeKb ?? ''}
                           onChange={(e) => {

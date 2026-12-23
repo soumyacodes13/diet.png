@@ -34,6 +34,48 @@ try {
   await offline.getByText(/Signalling request rejected.*429/i).waitFor();
   await offline.close();
   console.log('Signalling rejection identified');
+  const desktop = await context.newPage(), android = await context.newPage();
+  await android.setViewportSize({width:360,height:800});
+  const batch = [
+    {name:'notes.txt',mimeType:'text/plain',buffer:Buffer.from('first')},
+    {name:'notes.txt',mimeType:'text/plain',buffer:Buffer.alloc(16385,13)},
+    {name:'photo.png',mimeType:'image/png',buffer:await android.screenshot()},
+  ];
+  const {readFile} = await import('node:fs/promises');
+  async function checkBatch(receiver) {
+    const download = receiver.waitForEvent('download');
+    await receiver.getByRole('button',{name:'Save all as ZIP'}).click();
+    const {unzipSync} = await import('fflate');
+    const entries = unzipSync(await readFile(await (await download).path()));
+    assert.deepEqual(Object.keys(entries),['notes.txt','notes (2).txt','photo.png']);
+    Object.values(entries).forEach((bytes,i) => assert.deepEqual(Buffer.from(bytes),batch[i].buffer));
+  }
+  await desktop.goto(host);
+  await desktop.getByRole('link',{name:'File Transfer'}).click({timeout:5000});
+  await desktop.getByAltText('Pair devices').waitFor();
+  await android.goto(`${host}/transfer?topic=${await desktop.evaluate(()=>window.topic)}`);
+  await android.getByText('Connected',{exact:true}).waitFor();
+  await android.locator('input[type=file]').setInputFiles(batch);
+  await checkBatch(desktop);
+  await desktop.locator('input[type=file]').setInputFiles(batch);
+  await checkBatch(android);
+  assert.ok(await android.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
+  await desktop.getByRole('button',{name:'Dismiss'}).click();
+  await android.locator('input[type=file]').setInputFiles(batch);
+  await checkBatch(desktop);
+  await android.getByText('Delivered 3 files').waitFor();
+  await android.getByRole('button',{name:'Disconnect'}).click();
+  await desktop.getByText('Disconnected',{exact:true}).waitFor();
+  await desktop.goto(host);
+  await desktop.getByText('Scan to Upload from Phone').click();
+  await desktop.getByAltText('Upload QR Code').waitFor();
+  await android.goto(`${host}/mobile-upload?topic=${await desktop.evaluate(()=>window.topic)}`);
+  await android.getByText('Tap to Select File').waitFor();
+  await android.locator('input[type=file]').setInputFiles(batch);
+  await checkBatch(desktop);
+  await android.getByText('Upload Complete!').waitFor();
+  await desktop.close(); await android.close();
+  console.log('Both directions, disconnect, converter batches and duplicate names passed');
   for (const mb of [0.125,1,2,3,50]) {
     const pc = await context.newPage(), phone = await context.newPage();
     await pc.goto(host);

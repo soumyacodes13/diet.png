@@ -7,7 +7,9 @@ import Header from '@/components/Header';
 import FileDropzone from '@/components/FileDropzone';
 import { useFiles } from '@/context/FileContext';
 import QRCode from 'qrcode';
-import { receiveDirect, TransferError } from '@/utils/direct';
+import { connectDirect, createTopic, mobileLink } from '@/utils/direct';
+import { TransferError } from '@/utils/batch';
+import ReceivedFiles from '@/components/ReceivedFiles';
 
 function formatBytes(bytes: number, decimals = 1) {
   if (bytes === 0) return '0 B';
@@ -20,7 +22,7 @@ function formatBytes(bytes: number, decimals = 1) {
 
 export default function Home() {
   const router = useRouter();
-  const { setItem } = useFiles();
+  const { setItem, receivedFiles, setReceivedFiles } = useFiles();
 
   // Mobile Sync states
   const [showMobilePanel, setShowMobilePanel] = useState(false);
@@ -30,118 +32,52 @@ export default function Home() {
   const [incomingFileSize, setIncomingFileSize] = useState(0);
   const [errorMsg, setErrorMsg] = useState('');
 
-  const [receivedFile, setReceivedFile] = useState<File | null>(null);
   const direct = useRef<AbortController | null>(null);
-  const evSourceRef = useRef<EventSource | null>(null);
+  useEffect(() => () => direct.current?.abort(), []);
 
-  const disableMobileUpload = useCallback(() => {
-    if (evSourceRef.current) {
-      evSourceRef.current.close();
-      direct.current?.abort();
-      evSourceRef.current = null;
-    }
+  function disableMobileUpload() {
+    direct.current?.abort();
     setShowMobilePanel(false);
     setQrCodeUrl('');
     setMobileState('idle');
-  }, []);
+  }
 
-  const enableMobileUpload = useCallback(async () => {
-    // 1. Reset and close any active connection
-    if (evSourceRef.current) {
-      evSourceRef.current.close();
-      direct.current?.abort();
-    }
-
+  async function enableMobileUpload() {
+    direct.current?.abort();
+    const controller = new AbortController();
+    direct.current = controller;
     setShowMobilePanel(true);
     setMobileState('generating');
     setErrorMsg('');
-
-    // Generate topic ID
-    const topicId = 'nexconvert_' + Array.from(crypto.getRandomValues(new Uint8Array(16)), byte => byte.toString(16).padStart(2, '0')).join('');
-
-    try {
-      // 2. Determine base URL (handles local dev network environments)
-      let baseUrl = window.location.origin;
-      if (window.location.hostname === 'localhost' || window.location.hostname === '127.0.0.1') {
-        try {
-          const res = await fetch('/api/local-ip');
-          const data = await res.json();
-          if (data.ip && data.ip !== 'localhost') {
-            baseUrl = `http://${data.ip}:${window.location.port || '3000'}`;
-          }
-        } catch (e) {
-          console.warn('Failed to detect local IP, using page origin', e);
-        }
-      }
-
-      const mobileUrl = `${baseUrl}/mobile-upload?topic=${topicId}`;
-
-      // 3. Generate QR code image
-      const qrDataUrl = await QRCode.toDataURL(mobileUrl, { width: 220, margin: 1 });
-      const evSource = new EventSource(`https://ntfy.sh/${topicId}/sse`);
-      evSourceRef.current = evSource;
-      evSource.onopen = () => {
-        if (evSourceRef.current !== evSource) return;
-        setQrCodeUrl(qrDataUrl);
-        setMobileState('listening');
-      };
-
-      evSource.onmessage = async (event) => {
-        try {
-          const data = JSON.parse(event.data);
-          if (data.event === 'message') {
-            if (!data.attachment && data.message?.startsWith('{')) {
-              const offer = JSON.parse(data.message);
-              if (offer.type !== 'offer' || evSourceRef.current !== evSource) return;
-              evSource.close();
-              const controller = new AbortController();
-              direct.current = controller;
-              setMobileState('processing');
-              const timeout = setTimeout(() => controller.abort(), 125000);
-              try {
-                const file = await receiveDirect(offer, topicId, controller.signal, (name,size) => {
-                  setIncomingFileName(name);
-                  setIncomingFileSize(size);
-                  setMobileState('uploading');
-                });
-                if (evSourceRef.current !== evSource) return;
-                if (!file.type.startsWith('image/')) {
-                  setReceivedFile(file);
-                  disableMobileUpload();
-                  return;
-                }
-                const previewUrl = URL.createObjectURL(file);
-                setItem({id:topicId,file,name:file.name,size:file.size,previewUrl,targetFormat:'webp',quality:90,status:'idle',originalFile:file,originalPreviewUrl:previewUrl});
-                router.push('/convert');
-              } finally { clearTimeout(timeout); }
-            }
-          }
-        } catch (error) {
-          if (evSourceRef.current !== evSource) return;
-          setErrorMsg(error instanceof TransferError ? error.message : 'Could not complete the WebRTC transfer. Try a fresh QR code.');
-          setMobileState('error');
-        }
-      };
-
-      evSource.onerror = () => {
-        setErrorMsg('Disconnected from sync server. Attempting to reconnect...');
-        setMobileState('error');
-      };
-
-    } catch (err: any) {
-      setErrorMsg(err.message || 'Failed to initialize QR code.');
+    function failed(error: unknown) {
+      if (controller.signal.aborted) return;
+      setErrorMsg(error instanceof TransferError ? error.message : 'Could not start pairing. Generate a fresh code.');
       setMobileState('error');
     }
-  }, [router, setItem, disableMobileUpload]);
-
-  useEffect(() => {
-    return () => {
-      if (evSourceRef.current) {
-        evSourceRef.current.close();
-      direct.current?.abort();
-      }
-    };
-  }, []);
+    try {
+      const topic = createTopic();
+      const url = await mobileLink('/mobile-upload', topic);
+      const qr = await QRCode.toDataURL(url, {width:220, margin:1});
+      let received: File[] = [];
+      await connectDirect(topic, controller.signal, {
+        listening() { setQrCodeUrl(qr); setMobileState('listening'); },
+        connecting() { setMobileState('processing'); },
+        started(name, size) {
+          setIncomingFileName(name);
+          setIncomingFileSize(size);
+          setMobileState('uploading');
+        },
+        received(files) { received = files; },
+        closed(error) {
+          if (controller.signal.aborted) return;
+          if (!received.length) return failed(error);
+          disableMobileUpload();
+          if (received.length === 1 && received[0].type.startsWith('image/')) handleFilesAdded(received);
+          else setReceivedFiles(received);
+        },
+      });
+    } catch (error) { failed(error); }
+  }
 
   const [pdf, setPdf] = useState<{ file: File; count: number } | null>(null);
   const [pdfBusy, setPdfBusy] = useState(false);
@@ -241,18 +177,11 @@ export default function Home() {
 
         {/* Core Workspace Dropzone */}
         <div className="flex flex-col gap-6">
-          {receivedFile && <section className="neo-card bg-white p-5 flex flex-wrap items-center gap-4 font-bold">
-            <span className="break-all">Received: {receivedFile.name} ({formatBytes(receivedFile.size)})</span>
-            <button className="border-2 border-black p-2 bg-retro-yellow" onClick={() => {
-              const link = document.createElement('a');
-              link.href = URL.createObjectURL(receivedFile.slice(0, receivedFile.size, 'application/octet-stream'));
-              link.download = receivedFile.name;
-              link.click();
-              setTimeout(() => URL.revokeObjectURL(link.href), 60000);
-            }}>Save file</button>
-            {(/\.pdf$/i.test(receivedFile.name) || receivedFile.type === 'application/pdf') && <button disabled={pdfBusy} onClick={() => { setPdfError(''); openPdf(receivedFile); }}>Convert PDF</button>}
-            <button onClick={() => setReceivedFile(null)}>Dismiss</button>
-          </section>}
+          <ReceivedFiles files={receivedFiles} dismiss={() => setReceivedFiles([])} convert={pdfBusy ? undefined : file => {
+            setPdfError('');
+            if (file.type === 'application/pdf' || /\.pdf$/i.test(file.name)) openPdf(file);
+            else handleFilesAdded([file]);
+          }} />
           {pdfBusy ? <p role="status">Opening PDF…</p> : pdf ? (
             <form className="neo-card bg-white p-6 flex flex-wrap items-center gap-4" onSubmit={event => {
               event.preventDefault();
@@ -272,7 +201,9 @@ export default function Home() {
           {pdfError && <p role="alert">{pdfError}</p>}
 
           {/* New Mobile Upload Sync Section */}
-          {!showMobilePanel ? (
+          {receivedFiles.length > 0 ? (
+            <p className="font-bold text-sm">Save and dismiss this batch before scanning another code.</p>
+          ) : !showMobilePanel ? (
             <div
               onClick={enableMobileUpload}
               className="neo-card p-5 bg-retro-yellow hover:bg-retro-yellow/90 border-4 border-black shadow-[6px_6px_0px_0px_#000] hover:translate-x-[2px] hover:translate-y-[2px] hover:shadow-[4px_4px_0px_0px_#000] active:translate-x-[4px] active:translate-y-[4px] active:shadow-[2px_2px_0px_0px_#000] transition-all cursor-pointer flex items-center justify-between select-none"
@@ -286,7 +217,7 @@ export default function Home() {
                     Scan to Upload from Phone
                   </h3>
                   <p className="text-xs font-bold text-black/60 mt-0.5 leading-tight">
-                    Send an image, PDF or other file from your phone.
+                    Send photos, PDFs or other files from your phone in one batch.
                   </p>
                 </div>
               </div>
@@ -362,12 +293,12 @@ export default function Home() {
                     {mobileState === 'listening' && (
                       <div className="flex flex-col gap-3">
                         <ol className="list-decimal pl-4 flex flex-col gap-1.5">
-                          <li>Scan the QR code with your phone's camera.</li>
-                          <li>Join the same Wi-Fi on both devices and select a file.</li>
+                          <li>Scan the QR code with your phone camera.</li>
+                          <li>Join the same Wi-Fi on both devices and select one or more files.</li>
                           <li>Keep both pages open until the transfer completes.</li>
                         </ol>
                         <div className="text-[10px] text-black font-black uppercase tracking-wide mt-1 border-2 border-black bg-retro-pink/20 px-2 py-1.5 shadow-[2px_2px_0px_0px_#000] rotate-[-0.5deg] w-fit inline-flex items-center gap-1">
-                          WebRTC · Up to 50 MiB per file
+                          WebRTC · 50 files · 50 MiB each · 100 MiB total
                         </div>
                       </div>
                     )}

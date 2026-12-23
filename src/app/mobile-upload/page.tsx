@@ -1,7 +1,8 @@
 'use client';
 
 import React, { useState, useRef, Suspense } from 'react';
-import { maxBytes, sendDirect, TransferError } from '@/utils/direct';
+import { connectDirect } from '@/utils/direct';
+import { TransferError, validateBatch } from '@/utils/batch';
 import { useSearchParams } from 'next/navigation';
 import { Upload, Check, AlertCircle, RefreshCw, Layers } from 'lucide-react';
 
@@ -18,7 +19,9 @@ function MobileUploadContent() {
   const searchParams = useSearchParams();
   const topic = searchParams.get('topic');
   
-  const [file, setFile] = useState<File | null>(null);
+  const [files, setFiles] = useState<File[]>([]);
+  const [index, setIndex] = useState(0);
+  const file = files[index];
   const [status, setStatus] = useState<'idle' | 'uploading' | 'success' | 'error'>('idle');
   const [progress, setProgress] = useState(0);
   const [errorMessage, setErrorMessage] = useState('');
@@ -32,27 +35,11 @@ function MobileUploadContent() {
   };
 
   const handleFileChange = async (e: React.ChangeEvent<HTMLInputElement>) => {
-    if (e.target.files && e.target.files.length > 0) {
-      const selectedFile = e.target.files[0];
-      e.target.value = '';
-      if (!selectedFile.size) {
-        setErrorMessage('Please select a non-empty file.');
-        setStatus('error');
-        return;
-      }
-      
-      if (selectedFile.size > maxBytes) {
-        setErrorMessage('File exceeds the 50 MiB limit.');
-        setStatus('error');
-        return;
-      }
-
-      setFile(selectedFile);
-      uploadFile(selectedFile);
-    }
-  };
-
-  const uploadFile = async (selectedFile: File) => {
+    const selected = Array.from(e.target.files ?? []);
+    e.target.value = '';
+    if (!selected.length) return;
+    setFiles(selected);
+    setIndex(0);
     if (!topic) {
       setErrorMessage('No connection topic found. Please scan the QR code again.');
       setStatus('error');
@@ -65,13 +52,21 @@ function MobileUploadContent() {
     const controller = new AbortController();
     pending.current = controller;
     try {
-      await sendDirect(selectedFile, topic, controller.signal, setProgress);
+      validateBatch(selected);
+      const send = await connectDirect(topic, controller.signal, {
+        started() { throw new TransferError('Upload only'); },
+        received() {},
+        closed() {},
+      });
+      await send(selected, (percent, current) => { setProgress(percent); setIndex(current); });
       if (!controller.signal.aborted) setStatus('success');
     } catch (error) {
       if (controller.signal.aborted) return;
       setErrorMessage(error instanceof TransferError ? error.message
         : 'WebRTC could not start. Open this link in Safari or Chrome.');
       setStatus('error');
+    } finally {
+      controller.abort();
     }
   };
 
@@ -79,13 +74,13 @@ function MobileUploadContent() {
     pending.current?.abort();
     if (fileInputRef.current) fileInputRef.current.value = '';
     setStatus('idle');
-    setFile(null);
+    setFiles([]);
     setProgress(0);
   };
 
   const resetPage = () => {
     setStatus('idle');
-    setFile(null);
+    setFiles([]);
     setProgress(0);
     setErrorMessage('');
   };
@@ -118,6 +113,7 @@ function MobileUploadContent() {
       <input
         ref={fileInputRef}
         type="file"
+        multiple
         onChange={handleFileChange}
         className="hidden"
       />
@@ -131,10 +127,10 @@ function MobileUploadContent() {
             <Upload className="w-12 h-12 stroke-[3px] text-black" />
           </div>
           <h2 className="text-2xl font-heading font-black uppercase mb-3 tracking-tight">
-            Tap to Select File
+            Tap to Select Files
           </h2>
           <p className="text-xs font-bold text-black/60 max-w-[240px] leading-relaxed">
-            Send up to 50 MiB directly to your computer over WebRTC. Keep both devices on the same Wi-Fi.
+            On Android, long-press a file and tap more to select them. Send up to 50 files, 50 MiB each and 100 MiB total.
           </p>
         </div>
       )}
@@ -150,7 +146,7 @@ function MobileUploadContent() {
                 {progress === 0 ? 'Connecting...' : 'Sending...'}
               </h3>
               <p className="text-xs font-bold text-black/75 truncate mt-0.5">
-                {file?.name}
+                {index + 1} of {files.length} · {file?.name}
               </p>
               <p className="text-[10px] font-mono font-bold text-black/50 mt-0.5">
                 {file && formatBytes(file.size)}
@@ -185,7 +181,7 @@ function MobileUploadContent() {
           <div>
             <h3 className="text-2xl font-heading font-black uppercase mb-2">Upload Complete!</h3>
             <p className="text-sm font-bold text-black/70 max-w-[260px] leading-relaxed">
-              Check your computer to save or convert the file.
+              Your computer received {files.length} {files.length === 1 ? 'file' : 'files'}.
             </p>
           </div>
         </div>

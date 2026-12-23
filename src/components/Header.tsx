@@ -1,4 +1,5 @@
 import React from 'react';
+import Link from 'next/link';
 import { Layers } from 'lucide-react';
 
 export default function Header() {
@@ -17,7 +18,10 @@ export default function Header() {
             {/* <span className="text-xs font-bold tracking-wider text-black/60 uppercase">The File Converter</span> */}
           </div>
         </div>
-
+        <nav className="flex gap-2 font-bold text-sm items-center">
+          <Link className="px-3 py-2 underline underline-offset-4" href="/">Converter</Link>
+          <Link className="border-2 border-black bg-retro-yellow px-3 py-2 shadow-neo-sm hover:bg-retro-green" href="/transfer">File Transfer</Link>
+        </nav>
       </div>
     </header>
   );

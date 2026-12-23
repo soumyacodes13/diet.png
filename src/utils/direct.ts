@@ -1,8 +1,20 @@
-export const maxBytes = 50 * 1024 * 1024;
-const chunkSize = 16384;
+import { bindBatch, TransferError, type SendBatch } from './batch';
 
 const rtcConfig: RTCConfiguration = { iceServers: [{ urls: 'stun:stun.cloudflare.com:3478' }] };
-export class TransferError extends Error {}
+
+export function createTopic() {
+  return 'nexconvert_' + Array.from(crypto.getRandomValues(new Uint8Array(16)), byte => byte.toString(16).padStart(2, '0')).join('');
+}
+
+export async function mobileLink(path: string, topic: string) {
+  const url = new URL(path, window.location.origin);
+  if (url.hostname === 'localhost' || url.hostname === '127.0.0.1') {
+    const {ip} = await (await fetch('/api/local-ip')).json();
+    if (ip) url.hostname = ip;
+  }
+  url.searchParams.set('topic', topic);
+  return url.href;
+}
 
 async function publish(peer: RTCPeerConnection, topic: string, signal: AbortSignal) {
   const description = peer.remoteDescription ? await peer.createAnswer() : await peer.createOffer();
@@ -38,123 +50,90 @@ async function publish(peer: RTCPeerConnection, topic: string, signal: AbortSign
   if (!response.ok) throw new TransferError(`Signalling request rejected (HTTP ${response.status}).`);
 }
 
-export function sendDirect(file: File, topic: string, signal: AbortSignal, progress: (n:number)=>void) {
-  return new Promise<void>((resolve,reject) => {
+interface Pairing {
+  listening?: () => void;
+  connecting?: () => void;
+  started: (name: string, size: number) => void;
+  received: (files: File[]) => void;
+  closed: (error: TransferError) => void;
+}
+
+export function connectDirect(topic: string, signal: AbortSignal, handlers: Pairing): Promise<SendBatch> {
+  return new Promise((resolve,reject) => {
+    signal.throwIfAborted();
+    const host = !!handlers.listening;
     const peer = new RTCPeerConnection(rtcConfig);
-    const channel = peer.createDataChannel('file');
     const events = new EventSource(`https://ntfy.sh/${encodeURIComponent(topic)}/sse`);
     let reason = 'Could not connect to the signalling service (ntfy.sh).';
     let timeout = setTimeout(fail, 30000);
     let finished = false;
-    function finish(error?: TransferError) {
+    let connected = false;
+    let negotiating = false;
+    function finish(error: TransferError) {
       if (finished) return;
       finished = true;
       clearTimeout(timeout);
       signal.removeEventListener('abort', fail);
       events.close();
       peer.close();
-      if (error) reject(error); else resolve();
+      if (connected) handlers.closed(error);
+      else reject(error);
     }
     function fail() { finish(new TransferError(reason)); }
+    function attach(channel: RTCDataChannel) {
+      channel.onclose = fail;
+      const open = () => {
+        if (finished || connected) return;
+        connected = true;
+        clearTimeout(timeout);
+        reason = 'Disconnected. Pair again to send more files.';
+        resolve(bindBatch(channel, handlers.received, handlers.started));
+      };
+      channel.onopen = open;
+      if (channel.readyState === 'open') open();
+    }
     signal.addEventListener('abort', fail, {once:true});
     peer.onconnectionstatechange = () => {
       if (peer.connectionState === 'failed') fail();
     };
-    events.onopen = () => {
+    if (host) peer.ondatachannel = ({channel}) => attach(channel);
+    else attach(peer.createDataChannel('file'));
+    events.onopen = async () => {
       events.onopen = null;
-      const preparing = 'Could not prepare the WebRTC signalling request.';
-      reason = preparing;
-      publish(peer,topic,signal).then(() => {
-        if (reason === preparing) reason = 'No answer from the computer. Check its QR panel for an error, then scan a new code.';
-      }).catch(error => {
-        if (reason === preparing) finish(error instanceof TransferError ? error : new TransferError(preparing));
-      });
+      if (finished) return;
+      if (host) {
+        clearTimeout(timeout);
+        timeout = setTimeout(fail, 300000);
+        reason = 'Pairing code expired. Generate a new QR code.';
+        handlers.listening?.();
+        return;
+      }
+      reason = 'Could not prepare the WebRTC signalling request.';
+      try {
+        await publish(peer,topic,signal);
+        if (!negotiating) reason = 'No answer from the computer. Check its QR panel for an error, then scan a new code.';
+      } catch (error) {
+        if (!negotiating) finish(error instanceof TransferError ? error : new TransferError(reason));
+      }
     };
     events.onmessage = async event => {
       try {
-        const {message} = JSON.parse(event.data);
-        if (!message?.startsWith('{')) return;
-        const answer = JSON.parse(message);
-        if (answer.type !== 'answer') return;
+        const data = JSON.parse(event.data);
+        if (finished || negotiating || data.attachment || !data.message?.startsWith('{')) return;
+        const description = JSON.parse(data.message);
+        if (description.type !== (host ? 'offer' : 'answer')) return;
+        negotiating = true;
         events.close();
-        reason = 'The computer sent an invalid WebRTC answer. Scan a new QR code.';
-        await peer.setRemoteDescription(answer);
+        clearTimeout(timeout);
+        timeout = setTimeout(fail, 30000);
+        handlers.connecting?.();
+        reason = 'Invalid WebRTC pairing details. Scan a new QR code.';
+        await peer.setRemoteDescription(description);
         reason = 'Direct connection blocked after pairing. Check local network permissions, VPN or guest Wi-Fi isolation.';
-      } catch { fail(); }
-    };
-    channel.onclose = fail;
-    channel.onmessage = event => event.data === 'received' ? finish() : fail();
-    channel.bufferedAmountLowThreshold = 256 * 1024;
-    channel.onopen = async () => {
-      if (finished) return;
-      clearTimeout(timeout);
-      reason = 'The transfer was interrupted before the computer confirmed receipt. Scan a new QR code.';
-      timeout = setTimeout(fail, 90000);
-      try {
-        channel.send(JSON.stringify({name:file.name,type:file.type,size:file.size}));
-        for (let offset=0; offset<file.size; offset+=chunkSize) {
-          if (channel.bufferedAmount > 512 * 1024) {
-            await new Promise<void>((resume,stop) => {
-              const closed = () => stop();
-              channel.addEventListener('close', closed, {once:true});
-              channel.onbufferedamountlow = () => {
-                channel.removeEventListener('close', closed);
-                resume();
-              };
-            });
-          }
-          const bytes = await file.slice(offset,offset+chunkSize).arrayBuffer();
-          signal.throwIfAborted();
-          channel.send(bytes);
-          progress(Math.floor(99*(offset+bytes.byteLength)/file.size));
-        }
-      } catch { fail(); }
+        if (host) await publish(peer,topic,signal);
+      } catch (error) {
+        if (!connected) finish(error instanceof TransferError ? error : new TransferError(reason));
+      }
     };
   });
-}
-
-export async function receiveDirect(offer: RTCSessionDescriptionInit, topic: string, signal: AbortSignal, started:(name:string,size:number)=>void) {
-  const peer = new RTCPeerConnection(rtcConfig);
-  try {
-    const received = new Promise<File>((resolve,reject) => {
-      const fail = () => reject(new TransferError('Transfer interrupted. Generate a new QR code.'));
-      peer.onconnectionstatechange = () => {
-        if (peer.connectionState === 'failed') reject(new TransferError('Direct connection failed. Check local network permissions or guest Wi-Fi isolation.'));
-      };
-      signal.addEventListener('abort', fail, {once:true});
-      peer.ondatachannel = ({channel}) => {
-        peer.ondatachannel = null;
-        channel.binaryType = 'arraybuffer';
-        channel.onclose = fail;
-        const chunks: ArrayBuffer[] = [];
-        let metadata: {name:string;type:string;size:number} | undefined;
-        let total = 0;
-        channel.onmessage = ({data}) => {
-          try {
-            if (!metadata) {
-              const info = JSON.parse(data);
-              if (typeof info.name !== 'string' || !info.name || typeof info.type !== 'string' || !Number.isInteger(info.size) || info.size < 1 || info.size > maxBytes) return fail();
-              metadata = info;
-              started(info.name,info.size);
-              return;
-            }
-            if (!(data instanceof ArrayBuffer) || data.byteLength !== Math.min(chunkSize,metadata.size-total)) return fail();
-            chunks.push(data);
-            total += data.byteLength;
-            if (total === metadata.size) {
-              const file = new File(chunks,metadata.name,{type:metadata.type});
-              channel.onmessage = null;
-              channel.send('received');
-              channel.onclose = () => resolve(file);
-              if (!channel.bufferedAmount) channel.close();
-              else channel.onbufferedamountlow = () => channel.close();
-            }
-          } catch { fail(); }
-        };
-      };
-    });
-    const setup = peer.setRemoteDescription(offer).then(()=>publish(peer,topic,signal));
-    const [file] = await Promise.all([received,setup]);
-    return file;
-  } finally { peer.close(); }
 }

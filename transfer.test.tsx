@@ -12,7 +12,7 @@ vi.mock('qrcode', () => ({ default: { toDataURL: async () => 'data:image/png;bas
 vi.mock('@/context/FileContext', () => {
   const file = new File(['x'], 'photo.png', { type: 'image/png' });
   const item = { file, originalFile: file, name: file.name, size: 1, previewUrl: 'blob:test', targetFormat: 'png', quality: 90, status: 'idle' };
-  return { useFiles: () => ({ item, setItem }) };
+  return { useFiles: () => ({ item, setItem, receivedFiles: [], setReceivedFiles: vi.fn() }) };
 });
 afterEach(cleanup);
 
@@ -28,6 +28,24 @@ test.each(['image/jpeg', 'image/png', 'application/pdf', 'text/plain', ''])('dir
   await act(async () => { fireEvent.click(screen.getByText('Cancel Upload')); });
   expect(close).toHaveBeenCalledOnce();
   expect(screen.queryByText('Upload Complete!')).toBeNull();
+});
+
+test('phone picker allows multiple files and checks every file before pairing', () => {
+  const peer = vi.fn();
+  vi.stubGlobal('RTCPeerConnection', peer);
+  const {container} = render(<Phone />);
+  const input = container.querySelector('input')!;
+  expect(input.multiple).toBe(true);
+  const file = new File(['ok'], 'a.txt');
+  fireEvent.change(input, {target:{files:[file, new File([], 'empty.txt')]}});
+  expect(screen.getByText(/empty.txt/)).toBeTruthy();
+  fireEvent.click(screen.getByText('Try Again'));
+  fireEvent.change(input, {target:{files:Array(51).fill(file)}});
+  expect(screen.getByText(/50 files/i)).toBeTruthy();
+  fireEvent.click(screen.getByText('Try Again'));
+  fireEvent.change(input, {target:{files:Array(3).fill({name:'big',type:'',size:40*1024*1024})}});
+  expect(screen.getByText(/100 MiB/)).toBeTruthy();
+  expect(peer).not.toHaveBeenCalled();
 });
 
 test('no fallback to public upload if WebRTC is unavailable', async () => {
