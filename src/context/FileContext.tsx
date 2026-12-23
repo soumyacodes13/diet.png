@@ -8,7 +8,7 @@ export interface QueueItem {
   name: string;
   size: number;
   previewUrl: string;
-  targetFormat: 'png' | 'jpeg' | 'webp' | 'bmp' | 'ico' | 'svg' | 'gif';
+  targetFormat: 'png' | 'jpeg' | 'webp' | 'bmp' | 'ico' | 'svg' | 'gif' | 'pdf';
   quality: number;
   targetSizeKb?: number;
   status: 'idle' | 'converting' | 'success' | 'error';

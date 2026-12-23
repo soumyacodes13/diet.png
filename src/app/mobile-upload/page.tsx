@@ -1,6 +1,7 @@
 'use client';
 
 import React, { useState, useRef, Suspense } from 'react';
+import { maxBytes, sendDirect } from '@/utils/direct';
 import { useSearchParams } from 'next/navigation';
 import { Upload, Check, AlertCircle, RefreshCw, Layers } from 'lucide-react';
 
@@ -23,7 +24,13 @@ function MobileUploadContent() {
   const [errorMessage, setErrorMessage] = useState('');
   
   const fileInputRef = useRef<HTMLInputElement>(null);
+  const pending = useRef<AbortController | null>(null);
   const xhrRef = useRef<XMLHttpRequest | null>(null);
+
+  React.useEffect(() => () => {
+    pending.current?.abort();
+    xhrRef.current?.abort();
+  }, []);
 
   const handleSelectClick = () => {
     fileInputRef.current?.click();
@@ -38,9 +45,8 @@ function MobileUploadContent() {
         return;
       }
       
-      // Limit to 2MB (ntfy.sh public anonymous upload limit)
-      if (selectedFile.size > 2 * 1024 * 1024) {
-        setErrorMessage('File size exceeds the 2MB server limit.');
+      if (selectedFile.size > maxBytes) {
+        setErrorMessage('File exceeds the 50 MiB limit.');
         setStatus('error');
         return;
       }
@@ -60,12 +66,28 @@ function MobileUploadContent() {
     setStatus('uploading');
     setProgress(0);
 
+    const controller = new AbortController();
+    pending.current = controller;
+    if (selectedFile.size > 2 * 1024 * 1024) {
+      try {
+        await sendDirect(selectedFile, topic, controller.signal, setProgress);
+        if (!controller.signal.aborted) setStatus('success');
+      } catch {
+        if (!controller.signal.aborted) {
+          setErrorMessage('Direct transfer failed. Use the same Wi-Fi and scan a fresh QR code.');
+          setStatus('error');
+        }
+      }
+      return;
+    }
     try {
-      // 1. Send start signal
-      await fetch(`https://ntfy.sh/${topic}`, {
+      const response = await fetch(`https://ntfy.sh/${topic}`, {
+        signal: controller.signal,
         method: 'POST',
         body: `upload_start:${selectedFile.name}:${selectedFile.size}`
       });
+      if (controller.signal.aborted) return;
+      if (!response.ok) throw new Error(`Upload rejected (${response.status})`);
 
       // 2. Perform raw binary upload with XMLHttpRequest to track progress
       const xhr = new XMLHttpRequest();
@@ -99,8 +121,8 @@ function MobileUploadContent() {
 
       xhr.send(selectedFile);
 
-    } catch (err: any) {
-      handleUploadError(err.message || 'Failed to start upload.');
+    } catch (err) {
+      if (!controller.signal.aborted) handleUploadError(err instanceof Error ? err.message : 'Failed to start upload.');
     }
   };
 
@@ -120,6 +142,8 @@ function MobileUploadContent() {
   };
 
   const cancelUpload = () => {
+    pending.current?.abort();
+    if (fileInputRef.current) fileInputRef.current.value = '';
     if (xhrRef.current) {
       xhrRef.current.abort();
     }
@@ -180,7 +204,7 @@ function MobileUploadContent() {
             Tap to Select Image
           </h2>
           <p className="text-xs font-bold text-black/60 max-w-[240px] leading-relaxed">
-            Take a photo with your camera or select an existing picture from your library (Max 2MB).
+            Up to 2 MiB via ntfy.sh. Larger images up to 50 MiB transfer directly on the same Wi-Fi.
           </p>
         </div>
       )}

@@ -136,7 +136,12 @@ export default function ConvertPage() {
 
   // Background estimated size calculation on quality/format changes
   useEffect(() => {
-    if (!item || item.status === 'converting') return;
+    if (!item || item.status === 'converting' || item.status === 'success') return;
+    if (item.targetFormat === 'pdf') {
+      setEstimatedSize(null);
+      setIsEstimating(false);
+      return;
+    }
 
     const estimate = async () => {
       setIsEstimating(true);
@@ -322,7 +327,7 @@ export default function ConvertPage() {
               </div>
 
               {/* Preview Action (under data table) */}
-              {item.status === 'success' && item.convertedUrl && (
+              {item.status === 'success' && item.targetFormat !== 'pdf' && item.convertedUrl && (
                 <button
                   onClick={() => setIsPreviewOpen(true)}
                   className="w-full px-4 py-2.5 bg-retro-blue text-white font-heading font-black uppercase text-xs border-4 border-black shadow-[4px_4px_0px_0px_#000] hover:translate-x-[2px] hover:translate-y-[2px] hover:shadow-[2px_2px_0px_0px_#000] active:translate-x-[4px] active:translate-y-[4px] active:shadow-[0px_0px_0px_0px_#000] transition-all cursor-pointer flex items-center justify-center gap-1.5 mt-2"
@@ -362,6 +367,7 @@ export default function ConvertPage() {
                     <option value="gif">GIF</option>
                     <option value="ico">ICO</option>
                     <option value="svg">SVG</option>
+                    <option value="pdf">PDF</option>
                   </select>
                 </div>
 

@@ -58,8 +58,7 @@ export default function FileDropzone({ onFilesAdded }: FileDropzoneProps) {
       <input
         ref={fileInputRef}
         type="file"
-        multiple
-        accept="image/*"
+        accept="image/*,application/pdf,.pdf"
         onChange={handleChange}
         className="hidden"
       />
@@ -72,7 +71,7 @@ export default function FileDropzone({ onFilesAdded }: FileDropzoneProps) {
         Drag & Drop files here
       </h3>
       <p className="text-sm font-bold text-black/70 max-w-sm mb-4">
-        or click to browse your computer
+        Choose an image or PDF from your computer
       </p>
 
       {/* Styled upload button */}

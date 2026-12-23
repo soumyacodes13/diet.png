@@ -7,6 +7,7 @@ import Header from '@/components/Header';
 import FileDropzone from '@/components/FileDropzone';
 import { useFiles } from '@/context/FileContext';
 import QRCode from 'qrcode';
+import { receiveDirect } from '@/utils/direct';
 
 function formatBytes(bytes: number, decimals = 1) {
   if (bytes === 0) return '0 B';
@@ -29,11 +30,13 @@ export default function Home() {
   const [incomingFileSize, setIncomingFileSize] = useState(0);
   const [errorMsg, setErrorMsg] = useState('');
 
+  const direct = useRef<AbortController | null>(null);
   const evSourceRef = useRef<EventSource | null>(null);
 
   const disableMobileUpload = useCallback(() => {
     if (evSourceRef.current) {
       evSourceRef.current.close();
+      direct.current?.abort();
       evSourceRef.current = null;
     }
     setShowMobilePanel(false);
@@ -45,6 +48,7 @@ export default function Home() {
     // 1. Reset and close any active connection
     if (evSourceRef.current) {
       evSourceRef.current.close();
+      direct.current?.abort();
     }
 
     setShowMobilePanel(true);
@@ -96,6 +100,24 @@ export default function Home() {
               const message = data.message.substring(13);
               setErrorMsg(message);
               setMobileState('error');
+            } else if (data.message?.startsWith('{')) {
+              const offer = JSON.parse(data.message);
+              if (offer.type !== 'offer' || evSourceRef.current !== evSource) return;
+              evSource.close();
+              const controller = new AbortController();
+              direct.current = controller;
+              const timeout = setTimeout(() => controller.abort(), 95000);
+              try {
+                const file = await receiveDirect(offer, topicId, controller.signal, (name,size) => {
+                  setIncomingFileName(name);
+                  setIncomingFileSize(size);
+                  setMobileState('uploading');
+                });
+                if (evSourceRef.current !== evSource) return;
+                const previewUrl = URL.createObjectURL(file);
+                setItem({id:topicId,file,name:file.name,size:file.size,previewUrl,targetFormat:'webp',quality:90,status:'idle',originalFile:file,originalPreviewUrl:previewUrl});
+                router.push('/convert');
+              } finally { clearTimeout(timeout); }
             } else if (data.attachment) {
               setMobileState('processing');
               const fileUrl = data.attachment.url;
@@ -103,7 +125,10 @@ export default function Home() {
 
               // Fetch the uploaded attachment directly from ntfy
               const fileRes = await fetch(fileUrl);
+              if (!fileRes.ok) throw new Error('Download failed');
               const blob = await fileRes.blob();
+              if (evSourceRef.current !== evSource) return;
+              if (!blob.size || !blob.type.startsWith('image/')) throw new Error('Invalid image');
               const finalFile = new File([blob], fileName, { type: blob.type || 'image/jpeg' });
 
               const previewUrl = URL.createObjectURL(finalFile);
@@ -125,8 +150,10 @@ export default function Home() {
               router.push('/convert');
             }
           }
-        } catch (err) {
-          console.error('Error processing sync stream event:', err);
+        } catch {
+          if (evSourceRef.current !== evSource) return;
+          setErrorMsg('Image download failed. Please retry.');
+          setMobileState('error');
         }
       };
 
@@ -145,9 +172,14 @@ export default function Home() {
     return () => {
       if (evSourceRef.current) {
         evSourceRef.current.close();
+      direct.current?.abort();
       }
     };
   }, []);
+
+  const [pdf, setPdf] = useState<{ file: File; count: number } | null>(null);
+  const [pdfBusy, setPdfBusy] = useState(false);
+  const [pdfError, setPdfError] = useState('');
 
   const handleFilesAdded = useCallback(
     (files: FileList | File[]) => {
@@ -180,6 +212,42 @@ export default function Home() {
     [setItem, router]
   );
 
+  async function openPdf(file: File, number?: number) {
+    setPdfBusy(true);
+    setPdf(null);
+    try {
+      const { getDocument, GlobalWorkerOptions } = await import('pdfjs-dist');
+      GlobalWorkerOptions.workerSrc = new URL('pdfjs-dist/build/pdf.worker.min.mjs', import.meta.url).href;
+      const task = getDocument({ data: await file.arrayBuffer() });
+      try {
+        const documentPdf = await task.promise;
+        if (!number && documentPdf.numPages > 1) {
+          setPdf({ file, count: documentPdf.numPages });
+          return;
+        }
+        const page = await documentPdf.getPage(number ?? 1);
+        const viewport = page.getViewport({ scale: 1 });
+        if (viewport.width * viewport.height > 16000000 || Math.max(viewport.width, viewport.height) > 16384) {
+          setPdfError('PDF page too large to render.');
+          return;
+        }
+        const canvas = document.createElement('canvas');
+        canvas.width = Math.ceil(viewport.width);
+        canvas.height = Math.ceil(viewport.height);
+        await page.render({ canvas, viewport }).promise;
+        const image = await new Promise<Blob>((resolve, reject) => canvas.toBlob(blob => blob ? resolve(blob) : reject()));
+        const name = `${file.name.replace(/\.pdf$/i, '')}-page-${number ?? 1}.png`;
+        handleFilesAdded([new File([image], name, { type: 'image/png' })]);
+      } finally {
+        await task.destroy();
+      }
+    } catch {
+      setPdfError('Could not open PDF. Choose a valid, unlocked PDF.');
+    } finally {
+      setPdfBusy(false);
+    }
+  }
+
   return (
     <div className="flex-1 flex flex-col min-h-screen bg-[#F4F4F0] bg-[linear-gradient(to_right,#0000000a_1px,transparent_1px),linear-gradient(to_bottom,#0000000a_1px,transparent_1px)] bg-[size:20px_20px]">
       <Header />
@@ -200,14 +268,30 @@ export default function Home() {
               diet.png
             </h2>
             <p className="text-sm sm:text-base font-bold text-black/80 max-w-2xl leading-relaxed">
-              Convert, compress, and resize images locally in your browser. No files are uploaded to any servers, keeping your data entirely private.
+              Convert images and PDFs locally in your browser. Phone transfers use ntfy.sh for connection setup and for images up to 2 MiB.
             </p>
           </div>
         </div>
 
         {/* Core Workspace Dropzone */}
         <div className="flex flex-col gap-6">
-          <FileDropzone onFilesAdded={handleFilesAdded} />
+          {pdfBusy ? <p role="status">Opening PDF…</p> : pdf ? (
+            <form className="neo-card bg-white p-6 flex flex-wrap items-center gap-4" onSubmit={event => {
+              event.preventDefault();
+              openPdf(pdf.file, Number(new FormData(event.currentTarget).get('page')));
+            }}>
+              <label>PDF page <input className="border-2 border-black p-2" type="number" name="page" min={1} max={pdf.count} defaultValue={1} required /></label>
+              <span>of {pdf.count}</span>
+              <button className="bg-retro-yellow border-2 border-black p-2 font-bold">Use page</button>
+              <button type="button" onClick={() => setPdf(null)}>Cancel</button>
+            </form>
+          ) : <FileDropzone onFilesAdded={files => {
+            setPdfError('');
+            const file = files[0];
+            if (file && (file.type === 'application/pdf' || /\.pdf$/i.test(file.name))) openPdf(file);
+            else handleFilesAdded(files);
+          }} />}
+          {pdfError && <p role="alert">{pdfError}</p>}
 
           {/* New Mobile Upload Sync Section */}
           {!showMobilePanel ? (
@@ -305,7 +389,7 @@ export default function Home() {
                           <li>Keep this page open while the file transfers over Wi-Fi/LTE.</li>
                         </ol>
                         <div className="text-[10px] text-black font-black uppercase tracking-wide mt-1 border-2 border-black bg-retro-pink/20 px-2 py-1.5 shadow-[2px_2px_0px_0px_#000] rotate-[-0.5deg] w-fit inline-flex items-center gap-1">
-                          ⚠️ Maximum file size: 2MB
+                          ⚠️ Up to 2 MiB via ntfy.sh · Up to 50 MiB directly on the same Wi-Fi
                         </div>
                       </div>
                     )}

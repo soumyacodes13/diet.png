@@ -1,7 +1,7 @@
 import { encodeBMP, encodeICO, encodeSVG } from './customEncoders';
 
 export interface ConversionOptions {
-  targetFormat: 'png' | 'jpeg' | 'webp' | 'bmp' | 'ico' | 'svg' | 'gif';
+  targetFormat: 'png' | 'jpeg' | 'webp' | 'bmp' | 'ico' | 'svg' | 'gif' | 'pdf';
   quality?: number; // 0 to 100
   targetSizeKb?: number; // target file size in KB
 }
@@ -83,7 +83,19 @@ export function convertImage(
         const newFileName = `${originalNameWithoutExt}.${options.targetFormat}`;
 
         // Dispatch based on target output format
-        if (options.targetFormat === 'bmp') {
+        if (options.targetFormat === 'pdf') {
+          const { PDFDocument } = await import('pdf-lib');
+          const pdf = await PDFDocument.create();
+          const png = await new Promise<Blob>((done, fail) => canvas.toBlob(
+            blob => blob ? done(blob) : fail(new Error('Image encoding failed')), 'image/png'
+          ));
+          const image = await pdf.embedPng(await png.arrayBuffer());
+          const page = pdf.addPage([image.width, image.height]);
+          page.drawImage(image);
+          const blob = new Blob([Uint8Array.from(await pdf.save())], { type: 'application/pdf' });
+          URL.revokeObjectURL(objectUrl);
+          resolve({ blob, fileName: newFileName, url: URL.createObjectURL(blob) });
+        } else if (options.targetFormat === 'bmp') {
           const imgData = ctx.getImageData(0, 0, canvas.width, canvas.height);
           const bmpBlob = encodeBMP(imgData.data, canvas.width, canvas.height);
           const downloadUrl = URL.createObjectURL(bmpBlob);
