@@ -57,7 +57,7 @@ export default function Home() {
     setErrorMsg('');
 
     // Generate topic ID
-    const topicId = 'nexconvert_' + Array.from({ length: 12 }, () => Math.random().toString(36)[2]).join('');
+    const topicId = 'nexconvert_' + Array.from(crypto.getRandomValues(new Uint8Array(16)), byte => byte.toString(16).padStart(2, '0')).join('');
 
     try {
       // 2. Determine base URL (handles local dev network environments)

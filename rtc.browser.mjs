@@ -15,11 +15,11 @@ try {
     };
     const fetch = window.fetch;
     window.fetch = (url,opts) => {
-      if (!String(url).startsWith('https://ntfy.sh/')) return fetch(url,opts);
-      if (typeof opts.body !== 'string' || opts.body.length > 4096) throw Error('Not signalling');
-      if (!['offer','answer'].includes(JSON.parse(opts.body).type)) throw Error('Expected WebRTC signalling only');
-      const bus = new BroadcastChannel(new URL(url).pathname.slice(1));
-      bus.postMessage(opts.body);
+      if (url !== '/api/signal') return fetch(url,opts);
+      const {topic, type, sdp} = JSON.parse(opts.body);
+      if (topic !== window.topic || !['offer','answer'].includes(type) || !sdp.startsWith('v=0')) throw Error('Expected WebRTC signalling only');
+      const bus = new BroadcastChannel(topic);
+      bus.postMessage(JSON.stringify({type, sdp}));
       bus.close();
       return Promise.resolve(new Response());
     };

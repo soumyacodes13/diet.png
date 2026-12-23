@@ -66,6 +66,11 @@ test.each([
       if (stage === 'peer') await stream.onmessage({data: JSON.stringify({message: JSON.stringify({type:'answer', sdp:'test'})})});
       await vi.advanceTimersByTimeAsync(31000);
     });
+    if (stage === 'publish') {
+      expect(fetch).toHaveBeenCalledWith('/api/signal', expect.objectContaining({method:'POST'}));
+      const body = JSON.parse(vi.mocked(fetch).mock.calls[0][1]?.body as string);
+      expect(body).toEqual({topic:'test', type:'offer', sdp:'a=candidate:test'});
+    }
     expect(screen.queryByText(message)).toBeTruthy();
     expect(peer.close).toHaveBeenCalledOnce();
   } finally { vi.useRealTimers(); }

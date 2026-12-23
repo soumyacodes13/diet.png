@@ -28,11 +28,14 @@ async function publish(peer: RTCPeerConnection, topic: string, signal: AbortSign
   if (!peer.localDescription?.sdp.includes('a=candidate:')) {
     throw new TransferError('No WebRTC network routes found. Allow local network access in your browser.');
   }
-  const body = JSON.stringify(peer.localDescription);
-  if (new Blob([body]).size > 4096) throw new TransferError('Connection details exceed the signalling limit.');
-  const response = await fetch(`https://ntfy.sh/${encodeURIComponent(topic)}?cache=no`, {method:'POST', body, signal})
-    .catch(() => { throw new TransferError('Could not send the signalling request to ntfy.sh. Check browser network restrictions.'); });
-  if (!response.ok) throw new TransferError(`Signalling request rejected by ntfy.sh (HTTP ${response.status}).`);
+  const {type, sdp} = peer.localDescription;
+  const response = await fetch('/api/signal', {
+    method: 'POST', headers: {'Content-Type':'application/json'}, body: JSON.stringify({topic, type, sdp}), signal
+  }).catch(() => { throw new TransferError('Could not reach the app’s pairing endpoint. Check your connection.'); });
+  if (response.status === 400) throw new TransferError('Invalid pairing details. Refresh the computer page and scan a new QR code.');
+  if (response.status === 413) throw new TransferError('Connection details exceed the signalling limit.');
+  if (response.status === 502) throw new TransferError('The app could not reach the signalling service. Try again shortly.');
+  if (!response.ok) throw new TransferError(`Signalling request rejected (HTTP ${response.status}).`);
 }
 
 export function sendDirect(file: File, topic: string, signal: AbortSignal, progress: (n:number)=>void) {
