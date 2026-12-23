@@ -1,7 +1,7 @@
 'use client';
 
 import React, { useState, useRef, Suspense } from 'react';
-import { maxBytes, sendDirect } from '@/utils/direct';
+import { maxBytes, sendDirect, TransferError } from '@/utils/direct';
 import { useSearchParams } from 'next/navigation';
 import { Upload, Check, AlertCircle, RefreshCw, Layers } from 'lucide-react';
 
@@ -67,11 +67,10 @@ function MobileUploadContent() {
     try {
       await sendDirect(selectedFile, topic, controller.signal, setProgress);
       if (!controller.signal.aborted) setStatus('success');
-    } catch {
+    } catch (error) {
       if (controller.signal.aborted) return;
-      setErrorMessage(typeof RTCPeerConnection === 'undefined'
-        ? 'WebRTC is unavailable. Open this link in Safari or Chrome.'
-        : 'Direct transfer failed. Join the same Wi-Fi and scan a fresh QR code.');
+      setErrorMessage(error instanceof TransferError ? error.message
+        : 'WebRTC could not start. Open this link in Safari or Chrome.');
       setStatus('error');
     }
   };
@@ -148,7 +147,7 @@ function MobileUploadContent() {
             </div>
             <div className="min-w-0 flex-1">
               <h3 className="font-heading font-black uppercase text-lg leading-tight truncate">
-                Uploading...
+                {progress === 0 ? 'Connecting...' : 'Sending...'}
               </h3>
               <p className="text-xs font-bold text-black/75 truncate mt-0.5">
                 {file?.name}

@@ -1,42 +1,71 @@
 export const maxBytes = 50 * 1024 * 1024;
 const chunkSize = 16384;
 
+const rtcConfig: RTCConfiguration = { iceServers: [{ urls: 'stun:stun.cloudflare.com:3478' }] };
+export class TransferError extends Error {}
+
 async function publish(peer: RTCPeerConnection, topic: string, signal: AbortSignal) {
-  await peer.setLocalDescription();
+  const description = peer.remoteDescription ? await peer.createAnswer() : await peer.createOffer();
+  await peer.setLocalDescription(description);
+  signal.throwIfAborted();
   if (peer.iceGatheringState !== 'complete') {
-    await new Promise<void>((resolve, reject) => {
+    await new Promise<void>(resolve => {
+      // A blocked STUN server must not prevent pairing over a local route.
+      const timer = setTimeout(done, 4000);
+      function done() {
+        clearTimeout(timer);
+        peer.onicegatheringstatechange = null;
+        signal.removeEventListener('abort', done);
+        resolve();
+      }
       peer.onicegatheringstatechange = () => {
-        if (peer.iceGatheringState === 'complete') resolve();
+        if (peer.iceGatheringState === 'complete') done();
       };
-      signal.addEventListener('abort', () => reject(signal.reason), {once:true});
+      signal.addEventListener('abort', done, {once:true});
     });
   }
+  signal.throwIfAborted();
+  if (!peer.localDescription?.sdp.includes('a=candidate:')) {
+    throw new TransferError('No WebRTC network routes found. Allow local network access in your browser.');
+  }
   const body = JSON.stringify(peer.localDescription);
-  if (new Blob([body]).size > 4096) throw Error('Connection details too large');
-  const response = await fetch(`https://ntfy.sh/${encodeURIComponent(topic)}?cache=no`, {method:'POST', body, signal});
-  if (!response.ok) throw Error('Connection unavailable');
+  if (new Blob([body]).size > 4096) throw new TransferError('Connection details exceed the signalling limit.');
+  const response = await fetch(`https://ntfy.sh/${encodeURIComponent(topic)}?cache=no`, {method:'POST', body, signal})
+    .catch(() => { throw new TransferError('Could not send the signalling request to ntfy.sh. Check browser network restrictions.'); });
+  if (!response.ok) throw new TransferError(`Signalling request rejected by ntfy.sh (HTTP ${response.status}).`);
 }
 
 export function sendDirect(file: File, topic: string, signal: AbortSignal, progress: (n:number)=>void) {
   return new Promise<void>((resolve,reject) => {
-    const peer = new RTCPeerConnection();
+    const peer = new RTCPeerConnection(rtcConfig);
     const channel = peer.createDataChannel('file');
     const events = new EventSource(`https://ntfy.sh/${encodeURIComponent(topic)}/sse`);
+    let reason = 'Could not connect to the signalling service (ntfy.sh).';
     let timeout = setTimeout(fail, 30000);
     let finished = false;
-    function finish(success: boolean) {
+    function finish(error?: TransferError) {
       if (finished) return;
       finished = true;
       clearTimeout(timeout);
+      signal.removeEventListener('abort', fail);
       events.close();
       peer.close();
-      if (success) resolve(); else reject(Error('Connect both devices to the same Wi-Fi and scan again.'));
+      if (error) reject(error); else resolve();
     }
-    function fail() { finish(false); }
+    function fail() { finish(new TransferError(reason)); }
     signal.addEventListener('abort', fail, {once:true});
+    peer.onconnectionstatechange = () => {
+      if (peer.connectionState === 'failed') fail();
+    };
     events.onopen = () => {
       events.onopen = null;
-      publish(peer,topic,signal).catch(fail);
+      const preparing = 'Could not prepare the WebRTC signalling request.';
+      reason = preparing;
+      publish(peer,topic,signal).then(() => {
+        if (reason === preparing) reason = 'No answer from the computer. Check its QR panel for an error, then scan a new code.';
+      }).catch(error => {
+        if (reason === preparing) finish(error instanceof TransferError ? error : new TransferError(preparing));
+      });
     };
     events.onmessage = async event => {
       try {
@@ -45,15 +74,18 @@ export function sendDirect(file: File, topic: string, signal: AbortSignal, progr
         const answer = JSON.parse(message);
         if (answer.type !== 'answer') return;
         events.close();
+        reason = 'The computer sent an invalid WebRTC answer. Scan a new QR code.';
         await peer.setRemoteDescription(answer);
+        reason = 'Direct connection blocked after pairing. Check local network permissions, VPN or guest Wi-Fi isolation.';
       } catch { fail(); }
     };
     channel.onclose = fail;
-    channel.onmessage = event => finish(event.data === 'received');
+    channel.onmessage = event => event.data === 'received' ? finish() : fail();
     channel.bufferedAmountLowThreshold = 256 * 1024;
     channel.onopen = async () => {
       if (finished) return;
       clearTimeout(timeout);
+      reason = 'The transfer was interrupted before the computer confirmed receipt. Scan a new QR code.';
       timeout = setTimeout(fail, 90000);
       try {
         channel.send(JSON.stringify({name:file.name,type:file.type,size:file.size}));
@@ -79,10 +111,13 @@ export function sendDirect(file: File, topic: string, signal: AbortSignal, progr
 }
 
 export async function receiveDirect(offer: RTCSessionDescriptionInit, topic: string, signal: AbortSignal, started:(name:string,size:number)=>void) {
-  const peer = new RTCPeerConnection();
+  const peer = new RTCPeerConnection(rtcConfig);
   try {
     const received = new Promise<File>((resolve,reject) => {
-      const fail = () => reject(Error('Transfer interrupted'));
+      const fail = () => reject(new TransferError('Transfer interrupted. Generate a new QR code.'));
+      peer.onconnectionstatechange = () => {
+        if (peer.connectionState === 'failed') reject(new TransferError('Direct connection failed. Check local network permissions or guest Wi-Fi isolation.'));
+      };
       signal.addEventListener('abort', fail, {once:true});
       peer.ondatachannel = ({channel}) => {
         peer.ondatachannel = null;

@@ -7,7 +7,7 @@ import Header from '@/components/Header';
 import FileDropzone from '@/components/FileDropzone';
 import { useFiles } from '@/context/FileContext';
 import QRCode from 'qrcode';
-import { receiveDirect } from '@/utils/direct';
+import { receiveDirect, TransferError } from '@/utils/direct';
 
 function formatBytes(bytes: number, decimals = 1) {
   if (bytes === 0) return '0 B';
@@ -116,9 +116,9 @@ export default function Home() {
               } finally { clearTimeout(timeout); }
             }
           }
-        } catch {
+        } catch (error) {
           if (evSourceRef.current !== evSource) return;
-          setErrorMsg('Direct transfer failed. Retry with a fresh QR code.');
+          setErrorMsg(error instanceof TransferError ? error.message : 'Could not complete the WebRTC transfer. Try a fresh QR code.');
           setMobileState('error');
         }
       };
@@ -234,7 +234,7 @@ export default function Home() {
               diet.png
             </h2>
             <p className="text-sm sm:text-base font-bold text-black/80 max-w-2xl leading-relaxed">
-              Convert images and PDFs locally in your browser. Files travel directly over WebRTC. Only connection details go through ntfy.sh.
+              Convert images and PDFs locally in your browser. Files travel directly over WebRTC. Pairing uses ntfy.sh for signalling and Cloudflare STUN for network discovery.
             </p>
           </div>
         </div>

@@ -41,6 +41,36 @@ test('no fallback to public upload if WebRTC is unavailable', async () => {
   expect(screen.queryByText('Upload Failed')).toBeTruthy();
 });
 
+test.each([
+  ['routes', /no WebRTC network routes/i],
+  ['publish', /signalling.*429/i],
+  ['answer', /no answer/i],
+  ['peer', /direct connection/i],
+  ['stream', /signalling service/i],
+] as const)('reports the failed connection stage: %s', async (stage, message) => {
+  vi.useFakeTimers();
+  try {
+    const stream = { close: vi.fn(), onopen: vi.fn(), onmessage: vi.fn() };
+    const peer = {
+      close: vi.fn(), createDataChannel: () => ({}), iceGatheringState: 'complete',
+      localDescription: { type: 'offer', sdp: stage === 'routes' ? '' : 'a=candidate:test' }, createOffer: vi.fn(), setLocalDescription: vi.fn(), setRemoteDescription: vi.fn(),
+    };
+    vi.stubGlobal('EventSource', class { constructor() { return stream; } });
+    vi.stubGlobal('RTCPeerConnection', class { constructor() { return peer; } });
+    vi.stubGlobal('fetch', vi.fn().mockResolvedValue(new Response(null, {status: stage === 'publish' ? 429 : 200})));
+    const { container } = render(<Phone />);
+    fireEvent.change(container.querySelector('input')!, { target: { files: [new File(['x'], 'a.jpg', {type:'image/jpeg'})] } });
+    await act(async () => {
+      if (stage !== 'stream') stream.onopen();
+      await vi.advanceTimersByTimeAsync(1);
+      if (stage === 'peer') await stream.onmessage({data: JSON.stringify({message: JSON.stringify({type:'answer', sdp:'test'})})});
+      await vi.advanceTimersByTimeAsync(31000);
+    });
+    expect(screen.queryByText(message)).toBeTruthy();
+    expect(peer.close).toHaveBeenCalledOnce();
+  } finally { vi.useRealTimers(); }
+});
+
 test('desktop ignores legacy attachment messages', async () => {
   const stream = { close: vi.fn(), onmessage: vi.fn() };
   vi.stubGlobal('EventSource', class { constructor() { return stream; } });

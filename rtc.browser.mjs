@@ -26,6 +26,14 @@ try {
   });
   const host = 'http://127.0.0.1:3000';
   await context.route('https://ntfy.sh/**', route => route.abort());
+  const offline = await context.newPage();
+  await offline.goto(`${host}/mobile-upload?topic=test`);
+  await offline.getByText('Tap to Select File').waitFor();
+  await offline.evaluate(() => { window.fetch = async () => new Response(null, {status:429}); });
+  await offline.locator('input[type=file]').setInputFiles({name:'test.txt',mimeType:'text/plain',buffer:Buffer.from('x')});
+  await offline.getByText(/Signalling request rejected.*429/i).waitFor();
+  await offline.close();
+  console.log('Signalling rejection identified');
   for (const mb of [0.125,1,2,3,50]) {
     const pc = await context.newPage(), phone = await context.newPage();
     await pc.goto(host);
