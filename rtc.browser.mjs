@@ -17,18 +17,20 @@ try {
     window.fetch = (url,opts) => {
       if (!String(url).startsWith('https://ntfy.sh/')) return fetch(url,opts);
       if (typeof opts.body !== 'string' || opts.body.length > 4096) throw Error('Not signalling');
-      const bus = new BroadcastChannel(String(url).split('/')[3]);
+      if (!['offer','answer'].includes(JSON.parse(opts.body).type)) throw Error('Expected WebRTC signalling only');
+      const bus = new BroadcastChannel(new URL(url).pathname.slice(1));
       bus.postMessage(opts.body);
       bus.close();
       return Promise.resolve(new Response());
     };
   });
   const host = 'http://127.0.0.1:3000';
-  for (const mb of [1,3,50]) {
+  await context.route('https://ntfy.sh/**', route => route.abort());
+  for (const mb of [0.125,1,2,3,50]) {
     const pc = await context.newPage(), phone = await context.newPage();
     await pc.goto(host);
     await pc.getByText('Scan to Upload from Phone').click();
-    await pc.waitForFunction(()=>window.topic);
+    await pc.getByAltText('Upload QR Code').waitFor();
     await phone.goto(`${host}/mobile-upload?topic=${await pc.evaluate(()=>window.topic)}`);
     await phone.getByText('Tap to Select File').waitFor();
     if (mb === 1) {

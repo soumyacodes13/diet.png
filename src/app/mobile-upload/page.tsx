@@ -25,12 +25,7 @@ function MobileUploadContent() {
   
   const fileInputRef = useRef<HTMLInputElement>(null);
   const pending = useRef<AbortController | null>(null);
-  const xhrRef = useRef<XMLHttpRequest | null>(null);
-
-  React.useEffect(() => () => {
-    pending.current?.abort();
-    xhrRef.current?.abort();
-  }, []);
+  React.useEffect(() => () => pending.current?.abort(), []);
 
   const handleSelectClick = () => {
     fileInputRef.current?.click();
@@ -69,85 +64,21 @@ function MobileUploadContent() {
 
     const controller = new AbortController();
     pending.current = controller;
-    if (!selectedFile.type.startsWith('image/') || selectedFile.size > 2 * 1024 * 1024) {
-      try {
-        await sendDirect(selectedFile, topic, controller.signal, setProgress);
-        if (!controller.signal.aborted) setStatus('success');
-      } catch {
-        if (!controller.signal.aborted) {
-          setErrorMessage('Direct transfer failed. Use the same Wi-Fi and scan a fresh QR code.');
-          setStatus('error');
-        }
-      }
-      return;
-    }
     try {
-      const response = await fetch(`https://ntfy.sh/${topic}`, {
-        signal: controller.signal,
-        method: 'POST',
-        body: `upload_start:${selectedFile.name}:${selectedFile.size}`
-      }).catch(() => null);
+      await sendDirect(selectedFile, topic, controller.signal, setProgress);
+      if (!controller.signal.aborted) setStatus('success');
+    } catch {
       if (controller.signal.aborted) return;
-      if (response && !response.ok) throw new Error(`Upload rejected (${response.status})`);
-
-      // 2. Perform raw binary upload with XMLHttpRequest to track progress
-      const xhr = new XMLHttpRequest();
-      xhrRef.current = xhr;
-      
-      xhr.open('PUT', `https://ntfy.sh/${topic}`);
-      
-      // Set filename headers
-      xhr.setRequestHeader('Filename', selectedFile.name);
-      xhr.setRequestHeader('X-Filename', encodeURIComponent(selectedFile.name));
-      xhr.setRequestHeader('Content-type', selectedFile.type);
-
-      xhr.upload.onprogress = (event) => {
-        if (event.lengthComputable) {
-          const percent = Math.round((event.loaded / event.total) * 100);
-          setProgress(percent);
-        }
-      };
-
-      xhr.onload = () => {
-        if (xhr.status >= 200 && xhr.status < 300) {
-          setStatus('success');
-        } else {
-          handleUploadError('Server returned status: ' + xhr.status);
-        }
-      };
-
-      xhr.onerror = () => {
-        handleUploadError('Cannot reach the upload service. Check whether ntfy.sh opens on your phone, then retry.');
-      };
-
-      xhr.send(selectedFile);
-
-    } catch (err) {
-      if (!controller.signal.aborted) handleUploadError(err instanceof Error ? err.message : 'Failed to start upload.');
-    }
-  };
-
-  const handleUploadError = async (message: string) => {
-    setErrorMessage(message);
-    setStatus('error');
-    if (topic) {
-      try {
-        await fetch(`https://ntfy.sh/${topic}`, {
-          method: 'POST',
-          body: `upload_error:${message}`
-        });
-      } catch (e) {
-        // ignore secondary error reporting failure
-      }
+      setErrorMessage(typeof RTCPeerConnection === 'undefined'
+        ? 'WebRTC is unavailable. Open this link in Safari or Chrome.'
+        : 'Direct transfer failed. Join the same Wi-Fi and scan a fresh QR code.');
+      setStatus('error');
     }
   };
 
   const cancelUpload = () => {
     pending.current?.abort();
     if (fileInputRef.current) fileInputRef.current.value = '';
-    if (xhrRef.current) {
-      xhrRef.current.abort();
-    }
     setStatus('idle');
     setFile(null);
     setProgress(0);
@@ -204,7 +135,7 @@ function MobileUploadContent() {
             Tap to Select File
           </h2>
           <p className="text-xs font-bold text-black/60 max-w-[240px] leading-relaxed">
-            Images up to 2 MiB use ntfy.sh. All other files transfer directly on the same Wi-Fi. Maximum 50 MiB.
+            Send up to 50 MiB directly to your computer over WebRTC. Keep both devices on the same Wi-Fi.
           </p>
         </div>
       )}

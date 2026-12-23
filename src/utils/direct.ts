@@ -13,17 +13,20 @@ async function publish(peer: RTCPeerConnection, topic: string, signal: AbortSign
   }
   const body = JSON.stringify(peer.localDescription);
   if (new Blob([body]).size > 4096) throw Error('Connection details too large');
-  const response = await fetch(`https://ntfy.sh/${topic}`, {method:'POST', headers:{'Cache':'no'}, body, signal});
+  const response = await fetch(`https://ntfy.sh/${encodeURIComponent(topic)}?cache=no`, {method:'POST', body, signal});
   if (!response.ok) throw Error('Connection unavailable');
 }
 
 export function sendDirect(file: File, topic: string, signal: AbortSignal, progress: (n:number)=>void) {
   return new Promise<void>((resolve,reject) => {
     const peer = new RTCPeerConnection();
-    const channel = peer.createDataChannel('image');
-    const events = new EventSource(`https://ntfy.sh/${topic}/sse`);
-    const timeout = setTimeout(fail, 90000);
+    const channel = peer.createDataChannel('file');
+    const events = new EventSource(`https://ntfy.sh/${encodeURIComponent(topic)}/sse`);
+    let timeout = setTimeout(fail, 30000);
+    let finished = false;
     function finish(success: boolean) {
+      if (finished) return;
+      finished = true;
       clearTimeout(timeout);
       events.close();
       peer.close();
@@ -49,13 +52,20 @@ export function sendDirect(file: File, topic: string, signal: AbortSignal, progr
     channel.onmessage = event => finish(event.data === 'received');
     channel.bufferedAmountLowThreshold = 256 * 1024;
     channel.onopen = async () => {
+      if (finished) return;
+      clearTimeout(timeout);
+      timeout = setTimeout(fail, 90000);
       try {
         channel.send(JSON.stringify({name:file.name,type:file.type,size:file.size}));
         for (let offset=0; offset<file.size; offset+=chunkSize) {
           if (channel.bufferedAmount > 512 * 1024) {
             await new Promise<void>((resume,stop) => {
-              channel.onbufferedamountlow = () => resume();
-              channel.addEventListener('close', () => stop(), {once:true});
+              const closed = () => stop();
+              channel.addEventListener('close', closed, {once:true});
+              channel.onbufferedamountlow = () => {
+                channel.removeEventListener('close', closed);
+                resume();
+              };
             });
           }
           const bytes = await file.slice(offset,offset+chunkSize).arrayBuffer();

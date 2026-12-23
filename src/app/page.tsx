@@ -78,36 +78,26 @@ export default function Home() {
 
       // 3. Generate QR code image
       const qrDataUrl = await QRCode.toDataURL(mobileUrl, { width: 220, margin: 1 });
-      setQrCodeUrl(qrDataUrl);
-      setMobileState('listening');
-
-      // 4. Connect to SSE
       const evSource = new EventSource(`https://ntfy.sh/${topicId}/sse`);
       evSourceRef.current = evSource;
+      evSource.onopen = () => {
+        if (evSourceRef.current !== evSource) return;
+        setQrCodeUrl(qrDataUrl);
+        setMobileState('listening');
+      };
 
       evSource.onmessage = async (event) => {
         try {
           const data = JSON.parse(event.data);
           if (data.event === 'message') {
-            if (data.message && data.message.startsWith('upload_start:')) {
-              // Format: upload_start:filename:size
-              const parts = data.message.split(':');
-              const name = parts[1] || 'image';
-              const size = parseInt(parts[2] || '0', 10);
-              setIncomingFileName(name);
-              setIncomingFileSize(size);
-              setMobileState('uploading');
-            } else if (data.message && data.message.startsWith('upload_error:')) {
-              const message = data.message.substring(13);
-              setErrorMsg(message);
-              setMobileState('error');
-            } else if (data.message?.startsWith('{')) {
+            if (!data.attachment && data.message?.startsWith('{')) {
               const offer = JSON.parse(data.message);
               if (offer.type !== 'offer' || evSourceRef.current !== evSource) return;
               evSource.close();
               const controller = new AbortController();
               direct.current = controller;
-              const timeout = setTimeout(() => controller.abort(), 95000);
+              setMobileState('processing');
+              const timeout = setTimeout(() => controller.abort(), 125000);
               try {
                 const file = await receiveDirect(offer, topicId, controller.signal, (name,size) => {
                   setIncomingFileName(name);
@@ -124,41 +114,11 @@ export default function Home() {
                 setItem({id:topicId,file,name:file.name,size:file.size,previewUrl,targetFormat:'webp',quality:90,status:'idle',originalFile:file,originalPreviewUrl:previewUrl});
                 router.push('/convert');
               } finally { clearTimeout(timeout); }
-            } else if (data.attachment) {
-              setMobileState('processing');
-              const fileUrl = data.attachment.url;
-              const fileName = data.attachment.name || 'image.jpg';
-
-              // Fetch the uploaded attachment directly from ntfy
-              const fileRes = await fetch(fileUrl);
-              if (!fileRes.ok) throw new Error('Download failed');
-              const blob = await fileRes.blob();
-              if (evSourceRef.current !== evSource) return;
-              if (!blob.size || !blob.type.startsWith('image/')) throw new Error('Invalid image');
-              const finalFile = new File([blob], fileName, { type: blob.type || 'image/jpeg' });
-
-              const previewUrl = URL.createObjectURL(finalFile);
-              const newItem = {
-                id: `${finalFile.name}-${finalFile.size}-${Date.now()}`,
-                file: finalFile,
-                name: finalFile.name,
-                size: finalFile.size,
-                previewUrl: previewUrl,
-                targetFormat: 'webp' as const,
-                quality: 90,
-                status: 'idle' as const,
-                originalFile: finalFile,
-                originalPreviewUrl: previewUrl,
-              };
-
-              setItem(newItem);
-              evSource.close();
-              router.push('/convert');
             }
           }
         } catch {
           if (evSourceRef.current !== evSource) return;
-          setErrorMsg('Image download failed. Please retry.');
+          setErrorMsg('Direct transfer failed. Retry with a fresh QR code.');
           setMobileState('error');
         }
       };
@@ -274,7 +234,7 @@ export default function Home() {
               diet.png
             </h2>
             <p className="text-sm sm:text-base font-bold text-black/80 max-w-2xl leading-relaxed">
-              Convert images and PDFs locally in your browser. Phone transfers use ntfy.sh for connection setup and for images up to 2 MiB.
+              Convert images and PDFs locally in your browser. Files travel directly over WebRTC. Only connection details go through ntfy.sh.
             </p>
           </div>
         </div>
@@ -394,7 +354,7 @@ export default function Home() {
                   <h3 className="font-heading font-black text-xl uppercase tracking-tight leading-none text-black">
                     {mobileState === 'listening' && "Scan to Upload"}
                     {mobileState === 'uploading' && "Upload in Progress"}
-                    {mobileState === 'processing' && "Almost Done!"}
+                    {mobileState === 'processing' && "Connecting..."}
                     {mobileState === 'error' && "Sync Connection Error"}
                   </h3>
 
@@ -403,11 +363,11 @@ export default function Home() {
                       <div className="flex flex-col gap-3">
                         <ol className="list-decimal pl-4 flex flex-col gap-1.5">
                           <li>Scan the QR code with your phone's camera.</li>
-                          <li>Choose a file. Non-images require the same Wi-Fi.</li>
-                          <li>Keep this page open while the file transfers over Wi-Fi/LTE.</li>
+                          <li>Join the same Wi-Fi on both devices and select a file.</li>
+                          <li>Keep both pages open until the transfer completes.</li>
                         </ol>
                         <div className="text-[10px] text-black font-black uppercase tracking-wide mt-1 border-2 border-black bg-retro-pink/20 px-2 py-1.5 shadow-[2px_2px_0px_0px_#000] rotate-[-0.5deg] w-fit inline-flex items-center gap-1">
-                          ⚠️ Up to 2 MiB via ntfy.sh · Up to 50 MiB directly on the same Wi-Fi
+                          WebRTC · Up to 50 MiB per file
                         </div>
                       </div>
                     )}
@@ -422,7 +382,7 @@ export default function Home() {
                       </div>
                     )}
                     {mobileState === 'processing' && (
-                      <p className="max-w-md">Downloading file and preparing it for converter. Please hold on...</p>
+                      <p className="max-w-md">Connecting directly to your phone. Keep both pages open.</p>
                     )}
                     {mobileState === 'error' && (
                       <p className="max-w-md text-red-500 font-mono font-bold">
@@ -442,7 +402,7 @@ export default function Home() {
                   <span className="text-[10px] font-heading font-black uppercase tracking-wider text-black/40">
                     {mobileState === 'listening' && "Waiting for mobile connection..."}
                     {mobileState === 'uploading' && "Receiving file bytes..."}
-                    {mobileState === 'processing' && "Retrieving file payload..."}
+                    {mobileState === 'processing' && "Setting up WebRTC..."}
                     {mobileState === 'error' && "Disconnected"}
                   </span>
                 </div>
