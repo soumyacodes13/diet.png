@@ -24,13 +24,25 @@ try {
     };
   });
   const host = 'http://127.0.0.1:3000';
-  for (const mb of [3,50]) {
+  for (const mb of [1,3,50]) {
     const pc = await context.newPage(), phone = await context.newPage();
     await pc.goto(host);
     await pc.getByText('Scan to Upload from Phone').click();
     await pc.waitForFunction(()=>window.topic);
     await phone.goto(`${host}/mobile-upload?topic=${await pc.evaluate(()=>window.topic)}`);
-    await phone.getByText('Tap to Select Image').waitFor();
+    await phone.getByText('Tap to Select File').waitFor();
+    if (mb === 1) {
+      const buffer = Buffer.from('direct file test');
+      await phone.locator('input[type=file]').setInputFiles({name:'sample.txt', mimeType:'text/plain', buffer});
+      const download = pc.waitForEvent('download');
+      await pc.getByText('Save file',{exact:true}).click();
+      const saved = await download;
+      assert.equal(saved.suggestedFilename(),'sample.txt');
+      assert.deepEqual(await (await import('node:fs/promises')).readFile(await saved.path()),buffer);
+      console.log('Text file identical');
+      await pc.close(); await phone.close();
+      continue;
+    }
     const select = size => phone.evaluate(async size => {
       const canvas = document.createElement('canvas');
       const png = await new Promise(resolve=>canvas.toBlob(resolve));

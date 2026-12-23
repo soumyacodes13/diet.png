@@ -30,6 +30,7 @@ export default function Home() {
   const [incomingFileSize, setIncomingFileSize] = useState(0);
   const [errorMsg, setErrorMsg] = useState('');
 
+  const [receivedFile, setReceivedFile] = useState<File | null>(null);
   const direct = useRef<AbortController | null>(null);
   const evSourceRef = useRef<EventSource | null>(null);
 
@@ -114,6 +115,11 @@ export default function Home() {
                   setMobileState('uploading');
                 });
                 if (evSourceRef.current !== evSource) return;
+                if (!file.type.startsWith('image/')) {
+                  setReceivedFile(file);
+                  disableMobileUpload();
+                  return;
+                }
                 const previewUrl = URL.createObjectURL(file);
                 setItem({id:topicId,file,name:file.name,size:file.size,previewUrl,targetFormat:'webp',quality:90,status:'idle',originalFile:file,originalPreviewUrl:previewUrl});
                 router.push('/convert');
@@ -166,7 +172,7 @@ export default function Home() {
       setErrorMsg(err.message || 'Failed to initialize QR code.');
       setMobileState('error');
     }
-  }, [router, setItem]);
+  }, [router, setItem, disableMobileUpload]);
 
   useEffect(() => {
     return () => {
@@ -275,6 +281,18 @@ export default function Home() {
 
         {/* Core Workspace Dropzone */}
         <div className="flex flex-col gap-6">
+          {receivedFile && <section className="neo-card bg-white p-5 flex flex-wrap items-center gap-4 font-bold">
+            <span className="break-all">Received: {receivedFile.name} ({formatBytes(receivedFile.size)})</span>
+            <button className="border-2 border-black p-2 bg-retro-yellow" onClick={() => {
+              const link = document.createElement('a');
+              link.href = URL.createObjectURL(receivedFile.slice(0, receivedFile.size, 'application/octet-stream'));
+              link.download = receivedFile.name;
+              link.click();
+              setTimeout(() => URL.revokeObjectURL(link.href), 60000);
+            }}>Save file</button>
+            {(/\.pdf$/i.test(receivedFile.name) || receivedFile.type === 'application/pdf') && <button disabled={pdfBusy} onClick={() => { setPdfError(''); openPdf(receivedFile); }}>Convert PDF</button>}
+            <button onClick={() => setReceivedFile(null)}>Dismiss</button>
+          </section>}
           {pdfBusy ? <p role="status">Opening PDF…</p> : pdf ? (
             <form className="neo-card bg-white p-6 flex flex-wrap items-center gap-4" onSubmit={event => {
               event.preventDefault();
@@ -308,7 +326,7 @@ export default function Home() {
                     Scan to Upload from Phone
                   </h3>
                   <p className="text-xs font-bold text-black/60 mt-0.5 leading-tight">
-                    Upload an image directly from your mobile camera or library.
+                    Send an image, PDF or other file from your phone.
                   </p>
                 </div>
               </div>
@@ -385,7 +403,7 @@ export default function Home() {
                       <div className="flex flex-col gap-3">
                         <ol className="list-decimal pl-4 flex flex-col gap-1.5">
                           <li>Scan the QR code with your phone's camera.</li>
-                          <li>Tap the screen to select a picture or capture a photo.</li>
+                          <li>Choose a file. Non-images require the same Wi-Fi.</li>
                           <li>Keep this page open while the file transfers over Wi-Fi/LTE.</li>
                         </ol>
                         <div className="text-[10px] text-black font-black uppercase tracking-wide mt-1 border-2 border-black bg-retro-pink/20 px-2 py-1.5 shadow-[2px_2px_0px_0px_#000] rotate-[-0.5deg] w-fit inline-flex items-center gap-1">

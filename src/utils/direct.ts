@@ -85,7 +85,7 @@ export async function receiveDirect(offer: RTCSessionDescriptionInit, topic: str
           try {
             if (!metadata) {
               const info = JSON.parse(data);
-              if (typeof info.name !== 'string' || !/^image\//.test(info.type) || !Number.isInteger(info.size) || info.size < 1 || info.size > maxBytes) return fail();
+              if (typeof info.name !== 'string' || !info.name || typeof info.type !== 'string' || !Number.isInteger(info.size) || info.size < 1 || info.size > maxBytes) return fail();
               metadata = info;
               started(info.name,info.size);
               return;

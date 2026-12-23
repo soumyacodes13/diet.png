@@ -39,8 +39,9 @@ function MobileUploadContent() {
   const handleFileChange = async (e: React.ChangeEvent<HTMLInputElement>) => {
     if (e.target.files && e.target.files.length > 0) {
       const selectedFile = e.target.files[0];
-      if (!selectedFile.type.startsWith('image/')) {
-        setErrorMessage('Please select a valid image file.');
+      e.target.value = '';
+      if (!selectedFile.size) {
+        setErrorMessage('Please select a non-empty file.');
         setStatus('error');
         return;
       }
@@ -68,7 +69,7 @@ function MobileUploadContent() {
 
     const controller = new AbortController();
     pending.current = controller;
-    if (selectedFile.size > 2 * 1024 * 1024) {
+    if (!selectedFile.type.startsWith('image/') || selectedFile.size > 2 * 1024 * 1024) {
       try {
         await sendDirect(selectedFile, topic, controller.signal, setProgress);
         if (!controller.signal.aborted) setStatus('success');
@@ -85,9 +86,9 @@ function MobileUploadContent() {
         signal: controller.signal,
         method: 'POST',
         body: `upload_start:${selectedFile.name}:${selectedFile.size}`
-      });
+      }).catch(() => null);
       if (controller.signal.aborted) return;
-      if (!response.ok) throw new Error(`Upload rejected (${response.status})`);
+      if (response && !response.ok) throw new Error(`Upload rejected (${response.status})`);
 
       // 2. Perform raw binary upload with XMLHttpRequest to track progress
       const xhr = new XMLHttpRequest();
@@ -116,7 +117,7 @@ function MobileUploadContent() {
       };
 
       xhr.onerror = () => {
-        handleUploadError('Network connection failed.');
+        handleUploadError('Cannot reach the upload service. Check whether ntfy.sh opens on your phone, then retry.');
       };
 
       xhr.send(selectedFile);
@@ -187,7 +188,6 @@ function MobileUploadContent() {
       <input
         ref={fileInputRef}
         type="file"
-        accept="image/*"
         onChange={handleFileChange}
         className="hidden"
       />
@@ -201,10 +201,10 @@ function MobileUploadContent() {
             <Upload className="w-12 h-12 stroke-[3px] text-black" />
           </div>
           <h2 className="text-2xl font-heading font-black uppercase mb-3 tracking-tight">
-            Tap to Select Image
+            Tap to Select File
           </h2>
           <p className="text-xs font-bold text-black/60 max-w-[240px] leading-relaxed">
-            Up to 2 MiB via ntfy.sh. Larger images up to 50 MiB transfer directly on the same Wi-Fi.
+            Images up to 2 MiB use ntfy.sh. All other files transfer directly on the same Wi-Fi. Maximum 50 MiB.
           </p>
         </div>
       )}
@@ -255,7 +255,7 @@ function MobileUploadContent() {
           <div>
             <h3 className="text-2xl font-heading font-black uppercase mb-2">Upload Complete!</h3>
             <p className="text-sm font-bold text-black/70 max-w-[260px] leading-relaxed">
-              Check your computer screen. The image should load automatically.
+              Check your computer to save or convert the file.
             </p>
           </div>
         </div>

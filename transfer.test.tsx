@@ -27,6 +27,33 @@ test('cancelling during the start signal prevents binary upload', async () => {
   expect(send).not.toHaveBeenCalled();
 });
 
+test('a failed progress notification does not prevent the image upload', async () => {
+  vi.stubGlobal('fetch', vi.fn().mockRejectedValue(new TypeError('Failed to fetch')));
+  const send = vi.spyOn(XMLHttpRequest.prototype, 'send').mockImplementation(() => {});
+  const { container } = render(<Phone />);
+  const file = new File(['x'], 'a.jpg', { type: 'image/jpeg' });
+  fireEvent.change(container.querySelector('input')!, { target: { files: [file] } });
+  await act(async () => {});
+  expect(send).toHaveBeenCalledWith(file);
+  const xhr = send.mock.instances[0] as unknown as XMLHttpRequest;
+  act(() => { xhr.dispatchEvent(new Event('error')); });
+  expect(screen.getByText(/cannot reach the upload service/i)).toBeTruthy();
+  expect(screen.queryByText('Upload Complete!')).toBeNull();
+});
+
+test.each(['application/pdf', 'text/plain', ''])('non-images use direct transfer, not the public attachment relay: %s', async type => {
+  const fetch = vi.fn();
+  vi.stubGlobal('fetch', fetch);
+  vi.stubGlobal('RTCPeerConnection', class { createDataChannel() { return {}; } close() {} });
+  vi.stubGlobal('EventSource', class { close() {} });
+  const { container } = render(<Phone />);
+  const input = container.querySelector('input')!;
+  fireEvent.change(input, {target:{files:[new File(['data'], 'file.bin', {type})]}});
+  expect(screen.queryByText('Cancel Upload')).toBeTruthy();
+  expect(fetch).not.toHaveBeenCalled();
+  fireEvent.click(screen.getByText('Cancel Upload'));
+});
+
 test.each([200, 404])('desktop handles attachment HTTP %i', async status => {
   const stream = { close: vi.fn(), onmessage: vi.fn() };
   vi.stubGlobal('EventSource', class { constructor() { return stream; } });
